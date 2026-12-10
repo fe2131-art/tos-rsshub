@@ -1,0 +1,123 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Official RSSHub image (diygod/rsshub on
+    # Docker Hub, the project's own image),
+    # version-pinned to the 2026-12-10 date tag
+    # for amd64 and arm64 (verified from the
+    # registry index), not latest and not the
+    # chromium-bundled variant. The image is
+    # bundled unmodified. RSSHub turns many
+    # websites into RSS feeds: each route is
+    # served from this one HTTP port in a
+    # single container. No external database
+    # is used: the route cache is kept in
+    # memory (CACHE_TYPE=memory below; Redis
+    # is optional upstream and is not used).
+    # RSSHub is AGPL-3.0 licensed; the RSSHub
+    # name belongs to its respective owners
+    # (see the .lang, disclosed in all 26
+    # languages).
+    image: diygod/rsshub:2026-12-10
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # The TOS data folder is mounted at /data.
+    # It holds only the generated access key
+    # (access-key.txt, mode 600, see below);
+    # feeds themselves are generated on demand
+    # and cached in memory only. An empty
+    # folder is safe: first start generates
+    # the key (verified live). Keep the folder
+    # private: anyone with the key can use
+    # every route. Deleting the app data
+    # folder deletes the key, and a new one
+    # is generated on the next start.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    # HTTP port only (1200 inside the
+    # container, the image's own port): the
+    # welcome page and every RSS route are
+    # served from this one port. No other
+    # port is published.
+    ports:
+      - "18251:1200"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - PORT=1200
+      # In-memory route cache only: no Redis
+      # or other external database is needed
+      # or contacted for caching.
+      - CACHE_TYPE=memory
+    # user: "0:0" is DELIBERATE and required
+    # for first start: the wrapper below must
+    # generate the access key in the TOS data
+    # folder and chown that folder (and the
+    # image's log directory, which ships
+    # root-owned) to the node user; it then
+    # drops privileges with su and the server
+    # itself runs as the unprivileged node
+    # user (uid 1000). This root-start reason
+    # is disclosed in the .lang and in the
+    # listing Remarks.
+    user: "0:0"
+    # No credential or key is packaged. This
+    # wrapper generates a random ACCESS_KEY
+    # on first start, saves it in the TOS
+    # data folder as access-key.txt (mode
+    # 600), exports it on every start, and
+    # only then execs the upstream start
+    # command as the node user. Append
+    # ?key=<contents of access-key.txt> to
+    # every route URL: without the key (or
+    # with a wrong key) routes answer 403
+    # (verified live). Third-party API
+    # disclosure: when a route runs, RSSHub
+    # fetches the external website that the
+    # route targets, so the request (and any
+    # parameters in the route) goes to that
+    # user-chosen site; the welcome page also
+    # loads CDN assets (Tailwind, fonts,
+    # icons) in the browser. No analytics or
+    # telemetry is sent by this package.
+    # Everything runs over plain HTTP without
+    # encryption -- trusted LAN only, never
+    # expose it to the internet (see the
+    # .lang, disclosed in all 26 languages).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /data
+        if [ ! -s /data/access-key.txt ]; then
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /data/access-key.txt
+          chmod 600 /data/access-key.txt
+        fi
+        ACCESS_KEY=$(cat /data/access-key.txt)
+        HOME=/data
+        export ACCESS_KEY HOME
+        chown -R 1000:1000 /data /app/logs
+        cd /app
+        exec su -m -s /bin/sh node -c 'exec dumb-init -- npm run start'
+    healthcheck:
+      # HTTP probe of the welcome page with
+      # the image's own curl: / answers 200
+      # once the server is up (the welcome
+      # page itself needs no access key; the
+      # routes do). Proxy variables are unset
+      # first so the probe always goes
+      # directly to loopback. Verified live
+      # from a sidecar: exit 0 against the
+      # running server, exit 1 against a
+      # wrong port.
+      test: ["CMD-SHELL", "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; curl -fsS -o /dev/null http://127.0.0.1:1200/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+x-app-meta:
+  web:
+    port: 18251
+    protocol: http
